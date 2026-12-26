@@ -54,11 +54,21 @@ for (const failure of ['timeout', 'disconnect', 'malformed', 'shape', 'rejected'
   await assert.rejects(f.core.call('terminal.keys', { terminal: 't1', keys: ['enter'] }, 'test-core'), e => e.delivery === 'unknown' && /no automatic retry/.test(e.message));
   assert.equal(f.calls.filter(c => c.method === 'terminal.keys').length, 1);
 });
-for (const override of [{ version: '0.1.15' }, { version: '0.1.16' }, { version: '0.1.23' }, { version: '0.2.0' }, { version: '0.1.17' }, { version: '0.1.19' }, { version: '0.1.18-dev' }, { methods: [] }, { core: { id: 'wrong' } }]) test(`keys capability/version/identity fails closed: ${JSON.stringify(override)}`, async t => {
-  const f = await wire(t, 'success', override);
-  await assert.rejects(f.core.call('terminal.keys', { terminal: 't1', keys: ['enter'] }, 'test-core'));
-  assert.ok(!f.calls.some(c => c.method === 'terminal.keys'));
-});
+for (const version of ['0.1.18', '0.1.23', '0.2.0']) {
+  test(`menu keys use the advertised capability on Core ${version}`, async t => {
+    const f = await wire(t, 'success', { version });
+    const result = await f.core.call('terminal.keys', { terminal: 't1', keys: ['enter'] }, 'test-core');
+    assert.deepEqual(result, { status: 'idle', turn: 1 });
+    assert.equal(f.calls.filter(c => c.method === 'terminal.keys').length, 1);
+  });
+}
+for (const override of [{ version: 'invalid' }, { methods: [] }, { core: { id: 'wrong' } }]) {
+  test(`invalid key handshake sends nothing: ${JSON.stringify(override)}`, async t => {
+    const f = await wire(t, 'success', override);
+    await assert.rejects(f.core.call('terminal.keys', { terminal: 't1', keys: ['enter'] }, 'test-core'));
+    assert.ok(!f.calls.some(c => c.method === 'terminal.keys'));
+  });
+}
 test('cancellation during core handshake prevents key dispatch', async t => {
   const f = await wire(t, 'success'), controller = new AbortController(); controller.abort();
   await assert.rejects(f.core.call('terminal.keys', { terminal: 't1', keys: ['enter'] }, 'test-core', { signal: controller.signal }), /cancelled/);

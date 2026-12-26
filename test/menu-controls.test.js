@@ -16,9 +16,9 @@ function fixture() {
   } } };
   return { ctx, calls, terminal, approval };
 }
-test('strict one-key schema and policy reject broad controls, aliases and approval prompts', () => {
+test('strict one-key schema rejects unrecognized keys, fields, and invalid action records', () => {
   for (const change of [{ key:'esc' }, { key:'ctrl+c' }, { key:'return' }, { key:'a' }, { keys:['down','enter'] }, { key:'\r' }, { prompt:'yes' }, { host:undefined }, { inspected_and_authorized:false }]) assert.equal(menuInput.safeParse({ ...args,...change }).success,false);
-  for (const change of [{ action:'approve' },{ status:'blocked' },{ key:'ctrl+c' },{ pid:0 }]) assert.equal(menuPolicy.safeParse({ enabled:true,approvals:[{ ...fixture().approval,...change }] }).success,false);
+  for (const change of [{ action:'approve' },{ status:123 },{ key:'ctrl+c' },{ pid:0 }]) assert.equal(menuPolicy.safeParse({ enabled:true,approvals:[{ ...fixture().approval,...change }] }).success,false);
   assert.throws(()=>configSchema.parse({ socketPath:'/tmp/core',menu:{enabled:true} }));
   assert.equal(configSchema.parse({socketPath:'/tmp/core'}).menu,undefined);
 });
@@ -38,6 +38,16 @@ test('exact targeting and action checks fail before key dispatch', async () => {
     const f=fixture(); mutate(f); await assert.rejects(pressMenuKey(f.ctx,args)); assert.equal(f.calls.some(c=>c.method==='terminal.keys'),false);
   }
 });
+for (const status of ['working', 'blocked', 'error', 'future-state', null]) {
+  test(`menu key dispatch matches the configured session state ${status}`, async () => {
+    const f = fixture();
+    f.approval.status = status;
+    f.terminal.status = status === null ? null : { state: status };
+    const result = await pressMenuKey(f.ctx, args);
+    assert.equal(result.preflight_status, status);
+    assert.equal(f.calls.filter(call => call.method === 'terminal.keys').length, 1);
+  });
+}
 test('complete inspected screen and second status are checked; cancellation and races send nothing', async () => {
   for(const mode of ['changed','incomplete','race','duplicate','abort']) {
     const f=fixture(), original=f.ctx.core.call, controller=new AbortController(); let lists=0;
@@ -73,5 +83,6 @@ test('MCP menu tool enforces strict schema and named-host routing',async t=>{
   for(const change of [{host:'other'},{keys:['down','enter']},{key:'ctrl+c'}])assert.equal((await client.callTool({name:'press_menu_key',arguments:{...args,...change}})).isError,true);
   assert.equal(f.calls.length,0);
   const r=await client.callTool({name:'press_menu_key',arguments:args});assert.ok(!r.isError,JSON.stringify(r));
-  assert.deepEqual(f.calls.at(-1).params,{terminal:'t1',keys:['enter']});assert.equal(f.calls.at(-1).options.requiredVersion,'0.1.18');
+  assert.deepEqual(f.calls.at(-1).params,{terminal:'t1',keys:['enter']});
+  assert.equal(f.calls.at(-1).options.requiredVersion, undefined);
 });

@@ -57,8 +57,8 @@ exceed the byte limit before pagination; this fails explicitly. The adapter chec
 JSON-RPC IDs and reply shape, generation 1, plain framing, required methods, and
 configured core identity. Versions 0.1.15, 0.1.16 and 0.1.17 are reviewed. Other
 well-formed older/newer versions warn on stderr and proceed after those checks;
-version alone is not a rejection for the original tools. The menu and lifecycle
-controls use the 0.1.18 protocol. Mutation errors on untested versions remain
+version alone is not a rejection for the original tools. Menu keys use the advertised `terminal.keys` capability. The lifecycle
+control uses the 0.1.18 protocol. Mutation errors on untested versions remain
 unknown outcomes, including status_mismatch: inspect before retrying. Warnings
 are emitted once per untested version per CoreClient (bounded to 16 versions).
 Shutdown closes adapter connections only; existing terminals continue.
