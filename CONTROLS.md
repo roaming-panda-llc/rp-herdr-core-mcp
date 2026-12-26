@@ -14,6 +14,10 @@ expiry. Use `null` when Core reports no state. The configuration action value is
 
 Enter and Space also match a unique `selection_text` in the complete screen.
 The selection marker needs to represent the selection in the terminal text.
+An action can supply `screen_rows: { "start": 20, "end": 40 }` to hash only
+the dialog rows. Offsets are zero-based and `end` is exclusive. The SHA-256
+input is the selected rows joined by a newline. The full screen must be
+available and the unique selection marker must be inside those rows.
 Styling or cursor position alone is absent from the text snapshot.
 
 The adapter checks the terminal, screen, and terminal again before calling

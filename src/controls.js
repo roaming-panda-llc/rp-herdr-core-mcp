@@ -21,6 +21,8 @@ export const menuPolicy = z.object({
     action: z.literal('interact-nonapproval-menu'), key: menuKey,
     selection_text: z.string().min(1).max(512).optional(),
     status: z.string().min(1).max(128).nullable(),
+    screen_rows: z.object({ start: integer, end: integer }).strict()
+      .refine(({ start, end }) => start < end, 'Screen row range must be nonempty').optional(),
     screen_sha256: z.string().regex(/^[a-f0-9]{64}$/), expires_ms: integer
   }).strict().refine(a => !['enter', 'space'].includes(a.key) || !!a.selection_text, 'Confirmation requires an inspected textual selection marker')).max(100).default([])
 }).strict().refine(p => new Set(p.approvals.map(a => a.action_id)).size === p.approvals.length, 'Duplicate menu action IDs');
@@ -52,8 +54,19 @@ export async function pressMenuKey(ctx, input, signal) {
     };
     await verify();
     const screen = await ctx.core.call('terminal.read', { terminal: args.terminal, lines: 0 }, ctx.config.coreId);
-    if (screen?.complete !== true || typeof screen.text !== 'string' || createHash('sha256').update(screen.text).digest('hex') !== approval.screen_sha256) throw new Error('Menu screen differs from the configured snapshot');
-    if (['enter', 'space'].includes(args.key) && (!approval.selection_text || screen.text.split(approval.selection_text).length !== 2)) throw new Error('Menu selection marker must occur exactly once in the inspected screen');
+    if (screen?.complete !== true || typeof screen.text !== 'string') throw new Error('Menu screen is incomplete');
+    let inspected = screen.text;
+    if (approval.screen_rows) {
+      const { start, end } = approval.screen_rows;
+      const rows = screen.text.split('\n');
+      if (end > rows.length) throw new Error('Configured menu rows are outside the current screen');
+      inspected = rows.slice(start, end).join('\n');
+    }
+    if (createHash('sha256').update(inspected).digest('hex') !== approval.screen_sha256) throw new Error('Menu screen differs from the configured snapshot');
+    if (['enter', 'space'].includes(args.key) && (!approval.selection_text ||
+      !inspected.includes(approval.selection_text) || screen.text.split(approval.selection_text).length !== 2)) {
+      throw new Error('Menu selection marker must occur exactly once in the screen and within the inspected rows');
+    }
     await verify();
     check();
     dispatched = true;
