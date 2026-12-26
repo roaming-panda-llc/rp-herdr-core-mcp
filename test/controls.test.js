@@ -96,6 +96,7 @@ test('retired Escape settings still load without registering a tool', async t =>
   await client.connect(b);
   t.after(async () => { await client.close(); await server.close(); });
   const tools = (await client.listTools()).tools.map(tool => tool.name);
-  assert.ok(tools.includes('press_menu_key'));
+  assert.ok(tools.includes('keys'));
   assert.ok(!tools.includes('press_escape'));
+  assert.ok(!tools.includes('press_menu_key'));
 });

@@ -6,7 +6,7 @@ are ignored. The `press_escape` tool has been removed.
 
 ## Menu keys
 
-`press_menu_key` takes the host, terminal address, action ID, one key, and
+`keys` takes the host, terminal address, action ID, one key, and
 `inspected_and_authorized: true`. Keys are `up`, `down`, `left`, `right`, `tab`,
 `space`, and `enter`. The matching `menu` configuration binds the action ID,
 key, terminal creation time, PID, reported state, full screen hash, and

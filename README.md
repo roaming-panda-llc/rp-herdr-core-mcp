@@ -4,7 +4,7 @@ A small single-user MCP adapter for **herdr-core (tested: 0.1.15, 0.1.16, 0.1.17
 SDK. Version **0.2.0**. MIT licensed. macOS/Linux; no Windows pipe support.
 
 Seven tools expose configured cores: `list_hosts`, `list_sessions`, `read_output`,
-`send_prompt`, opt-in `create_session`, opt-in `press_menu_key`, and opt-in `control_terminal_lifecycle`. No extra LLM or arbitrary-shell tool.
+`send_prompt`, opt-in `create_session`, opt-in `keys`, and opt-in `control_terminal_lifecycle`. No extra LLM or arbitrary-shell tool.
 Legacy local configuration stays restricted. Named hosts and broad trusted-core
 creation require explicit operator configuration/approval; see [MULTIHOST.md](MULTIHOST.md).
 Unix connections never start core. An explicitly approved SSH `hc connect` bridge
@@ -185,6 +185,6 @@ operator later changes the mapping, and cached receipts remain explicitly stale.
 
 ## Interactive controls
 
-`press_menu_key` sends a single named menu key. `control_terminal_lifecycle` checks
+`keys` sends a single named key. `control_terminal_lifecycle` checks
 the result of terminating a program or removing a finished terminal record.
 See [CONTROLS.md](CONTROLS.md) for configuration and migration details.

@@ -80,9 +80,9 @@ test('MCP menu tool enforces strict schema and named-host routing',async t=>{
   const f=fixture(), runtime=new HostRuntime({defaultHost:'local',hosts:{local:{...f.ctx.config,connection:{type:'unix',socketPath:'/tmp/synthetic'}}}},()=>f.ctx.core);
   const server=makeServer(runtime,{}),client=new Client({name:'test',version:'1'}),[a,b]=InMemoryTransport.createLinkedPair();
   await server.connect(a);await client.connect(b);t.after(async()=>{await client.close();await server.close();});
-  for(const change of [{host:'other'},{keys:['down','enter']},{key:'ctrl+c'}])assert.equal((await client.callTool({name:'press_menu_key',arguments:{...args,...change}})).isError,true);
+  for(const change of [{host:'other'},{keys:['down','enter']},{key:'ctrl+c'}])assert.equal((await client.callTool({name:'keys',arguments:{...args,...change}})).isError,true);
   assert.equal(f.calls.length,0);
-  const r=await client.callTool({name:'press_menu_key',arguments:args});assert.ok(!r.isError,JSON.stringify(r));
+  const r=await client.callTool({name:'keys',arguments:args});assert.ok(!r.isError,JSON.stringify(r));
   assert.deepEqual(f.calls.at(-1).params,{terminal:'t1',keys:['enter']});
   assert.equal(f.calls.at(-1).options.requiredVersion, undefined);
 });
