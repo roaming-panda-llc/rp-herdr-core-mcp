@@ -55,6 +55,28 @@ test('complete inspected screen and second status are checked; cancellation and 
     await assert.rejects(pressMenuKey(f.ctx,args,controller.signal));assert.equal(f.calls.some(c=>c.method==='terminal.keys'),false);
   }
 });
+test('screen row snapshots ignore footer changes while matching the complete menu and selected option', async () => {
+  const dialog = 'Schedule an offline test?\n→ Choose blue';
+  for (const { text, rows, expected } of [
+    { text: `header\n${dialog}\nspinner changed`, rows: { start: 1, end: 3 }, expected: true },
+    { text: 'header\nDifferent question?\n→ Choose blue\nspinner changed', rows: { start: 1, end: 3 }, expected: false },
+    { text: `header\n${dialog}\nspinner changed`, rows: { start: 1, end: 10 }, expected: false },
+    { text: `header\n${dialog}\nspinner changed`, rows: { start: 1, end: 1 }, expected: false },
+    { text: `header\n${dialog}\nspinner changed`, rows: { start: 1, end: 2 }, expected: false }
+  ]) {
+    const f = fixture();
+    const original = f.ctx.core.call;
+    f.ctx.core.call = async (...a) => {
+      const result = await original(...a);
+      return a[0] === 'terminal.read' ? { ...result, text } : result;
+    };
+    f.approval.screen_rows = rows;
+    f.approval.screen_sha256 = createHash('sha256').update(dialog.split('\n').slice(0, rows.end - rows.start).join('\n')).digest('hex');
+    if (expected) await pressMenuKey(f.ctx, args);
+    else await assert.rejects(pressMenuKey(f.ctx, args));
+    assert.equal(f.calls.some(call => call.method === 'terminal.keys'), expected);
+  }
+});
 test('unknown outcome consumes action; concurrent requests send once; exact done allowed',async()=>{
   for(const broken of [false,true]){const f=fixture(),original=f.ctx.core.call; f.ctx.core.call=async(...a)=>a[0]==='terminal.keys'?(broken?{}:Promise.reject(new Error('delivery UNKNOWN; no automatic retry'))):original(...a);await assert.rejects(pressMenuKey(f.ctx,args),/UNKNOWN/);await assert.rejects(pressMenuKey(f.ctx,args),/already attempted/);}
   const f=fixture();f.approval.status=f.terminal.status.state='done';const results=await Promise.allSettled([pressMenuKey(f.ctx,args),pressMenuKey(f.ctx,args)]);assert.equal(results.filter(r=>r.status==='fulfilled').length,1);assert.equal(f.calls.filter(c=>c.method==='terminal.keys').length,1);
