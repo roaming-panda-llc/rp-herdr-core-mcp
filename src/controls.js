@@ -11,7 +11,6 @@ export const controlInput = z.object({
 // Shared by HTTP requests: claiming an action before any await prevents concurrent
 // replay. Consumed after dispatch even on uncertainty. This is not durable storage.
 const attempts = new WeakMap();
-export const MENU_CORE_VERSION = '0.1.18';
 export const menuKey = z.enum(['up', 'down', 'left', 'right', 'tab', 'space', 'enter']);
 export const menuInput = controlInput.extend({ key: menuKey }).strict();
 export const menuPolicy = z.object({
@@ -21,7 +20,7 @@ export const menuPolicy = z.object({
     terminal, created_ms: integer, pid: integer.positive(),
     action: z.literal('interact-nonapproval-menu'), key: menuKey,
     selection_text: z.string().min(1).max(512).optional(),
-    status: z.enum(['idle', 'done']),
+    status: z.string().min(1).max(128).nullable(),
     screen_sha256: z.string().regex(/^[a-f0-9]{64}$/), expires_ms: integer
   }).strict().refine(a => !['enter', 'space'].includes(a.key) || !!a.selection_text, 'Confirmation requires an inspected textual selection marker')).max(100).default([])
 }).strict().refine(p => new Set(p.approvals.map(a => a.action_id)).size === p.approvals.length, 'Duplicate menu action IDs');
@@ -48,7 +47,7 @@ export async function pressMenuKey(ctx, input, signal) {
       const matches = snapshot?.terminals?.filter(t => t.address === args.terminal);
       const t = matches?.length === 1 ? matches[0] : null;
       if (!t || t.created_ms !== approval.created_ms || t.state !== 'live' || !Number.isSafeInteger(t.pid) || t.pid <= 0 || t.pid !== approval.pid || t.reason) throw new Error('Menu terminal lifetime or process differs from the configured snapshot');
-      if (t.status?.state !== approval.status) throw new Error('Menu terminal state differs from the configured snapshot; no key was sent');
+      if ((t.status?.state ?? null) !== approval.status) throw new Error('Menu terminal state differs from the configured snapshot; no key was sent');
       check();
     };
     await verify();
@@ -58,7 +57,7 @@ export async function pressMenuKey(ctx, input, signal) {
     await verify();
     check();
     dispatched = true;
-    const result = await ctx.core.call('terminal.keys', { terminal: args.terminal, keys: [args.key] }, ctx.config.coreId, { signal, deadlineMs: approval.expires_ms, requiredVersion: MENU_CORE_VERSION });
+    const result = await ctx.core.call('terminal.keys', { terminal: args.terminal, keys: [args.key] }, ctx.config.coreId, { signal, deadlineMs: approval.expires_ms });
     if (!Number.isSafeInteger(result?.turn) || result.turn < 0 || !(result.status === null || typeof result.status === 'string')) throw new Error('Invalid menu key response; delivery is UNKNOWN; no automatic retry');
     return { key: args.key, outcome: 'unverified', host: ctx.id, terminal: args.terminal, action_id: args.action_id, delivery: 'core_acknowledged', readback_required: true, preflight_status: approval.status, atomic_status_guard: null, atomic_lifetime_guard: false, turn: result.turn, status: result.status };
   } finally {

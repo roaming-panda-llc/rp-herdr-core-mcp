@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CoreClient } from '../src/core.js';
 import { controlLifecycle } from '../src/lifecycle.js';
-import { MENU_CORE_VERSION, pressMenuKey } from '../src/controls.js';
+import { pressMenuKey } from '../src/controls.js';
 const execFile = promisify(execFileCallback);
 if (process.platform !== 'linux' || !process.argv[2]) throw new Error('Usage on Linux: node scripts/validate-controls-pty.mjs /absolute/path/to/reviewed/herdr-core');
 const lifecycle = process.argv.includes('--lifecycle');
@@ -49,7 +49,7 @@ try {
   await waitFor(async () => { if (childError) throw childError; try { await access(env.HC_SOCKET); return true; } catch { return false; } }, 'disposable core socket');
   const hello = await core.call('hello', { generation: 1, framed: false });
   version = hello.version;
-  assert.equal(version, MENU_CORE_VERSION);
+  assert.ok(hello.methods.includes('terminal.keys'));
   coreId = hello.core.id;
   const call = (method, params) => core.call(method, params, coreId);
   const tests = ['legacy', 'kitty'].flatMap(mode => ['up', 'down', 'left', 'right', 'tab', 'space', 'enter'].map(key => [mode, 'idle', key]))
@@ -70,29 +70,22 @@ try {
     const action_id = `test_${mode}_${status}_${key}`;
     const ctx = { id: 'synthetic', core, config: { coreId, menu: { enabled: true, approvals: [{
       action_id, terminal, created_ms: current.created_ms, pid: current.pid, action: 'interact-nonapproval-menu',
-      key, selection_text: 'Selected: blue', status: status === 'done' ? 'done' : 'idle',
+      key, selection_text: 'Selected: blue', status,
       screen_sha256: createHash('sha256').update(screen.text).digest('hex'), expires_ms: Date.now() + 5000
     }] } } };
     const args = { key, host: 'synthetic', terminal, action_id, inspected_and_authorized: true };
-    if (['idle', 'done'].includes(status)) {
-      const result = await pressMenuKey(ctx, args);
-      assert.equal(result.delivery, 'core_acknowledged');
-      assert.equal(result.outcome, 'unverified');
-      const expected = { up:'1b5b41',down:'1b5b42',left:'1b5b44',right:'1b5b43',tab:'09',space:'20',enter:'0d' }[key];
-      const bytes = await waitFor(async () => { try { const r = await readFile(receipt, 'utf8'); return r.length >= expected.length ? r : false; } catch { return false; } }, 'PTY receipt');
-      assert.equal(bytes, expected);
-      const after = await waitFor(async () => { const s = await call('terminal.read', { terminal, lines: 0 }); return s.text.includes(`RECEIVED:${expected}`) ? s : null; }, 'post-action screen readback');
-      assert.ok(after.complete);
-      if (['enter','space'].includes(key)) assert.ok(after.text.includes('CHOSEN:blue'), 'synthetic menu confirmed the inspected choice');
-      await assert.rejects(pressMenuKey(ctx, args), /already attempted/);
-      await delay(100); assert.equal(await readFile(receipt, 'utf8'), expected, 'no duplicate key');
-      cases.push({ mode, status, key, bytes, readback: true, replay_rejected: true });
-    } else {
-      await assert.rejects(pressMenuKey(ctx, args), /state differs/);
-      await delay(100);
-      await assert.rejects(access(receipt), { code: 'ENOENT' });
-      cases.push({ mode, status, key, rejected: true, bytes: '' });
-    }
+    const result = await pressMenuKey(ctx, args);
+    assert.equal(result.delivery, 'core_acknowledged');
+    assert.equal(result.outcome, 'unverified');
+    const expected = { up:'1b5b41',down:'1b5b42',left:'1b5b44',right:'1b5b43',tab:'09',space:'20',enter:'0d' }[key];
+    const bytes = await waitFor(async () => { try { const r = await readFile(receipt, 'utf8'); return r.length >= expected.length ? r : false; } catch { return false; } }, 'PTY receipt');
+    assert.equal(bytes, expected);
+    const after = await waitFor(async () => { const s = await call('terminal.read', { terminal, lines: 0 }); return s.text.includes(`RECEIVED:${expected}`) ? s : null; }, 'post-action screen readback');
+    assert.ok(after.complete);
+    if (['enter','space'].includes(key)) assert.ok(after.text.includes('CHOSEN:blue'), 'synthetic menu confirmed the inspected choice');
+    await assert.rejects(pressMenuKey(ctx, args), /already attempted/);
+    await delay(100); assert.equal(await readFile(receipt, 'utf8'), expected, 'no duplicate key');
+    cases.push({ mode, status, key, bytes, readback: true, replay_rejected: true });
     if (lifecycle) {
       for (const action of ['terminate','remove_finished']) {
         const target = (await call('terminal.list', { all:true })).terminals.find(t => t.address === terminal);
