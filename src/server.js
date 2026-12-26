@@ -185,8 +185,8 @@ export function makeServer(core, config, sharedEventManager, principal = 'stdio'
     inputSchema: { host: idSchema.optional(), profile: idSchema, project: idSchema, variant: idSchema.optional(), name: z.string().regex(/^[a-z0-9][a-z0-9_.-]{0,31}$/).refine(s => !/^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$/.test(s), 'Name must not look like a terminal ID').optional(), request_id: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/) },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
   }, wrap(async (args, extra) => createSession(resolveHost(core, config, args.host), args, extra.signal, eventManager)));
-  server.registerTool('press_menu_key', {
-    description: 'Send one named menu key through Herdr Core. The action ID identifies the expected terminal, screen, and key. The result reports core acknowledgment and whether the outcome has been verified.',
+  server.registerTool('keys', {
+    description: 'Send one named key through Herdr Core. The action ID identifies the expected terminal, screen, and key. The result reports core acknowledgment and whether the outcome has been verified.',
     inputSchema: menuInput,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
   }, wrap((args, extra) => pressMenuKey(resolveHost(core, config, args.host), args, extra?.signal)));
