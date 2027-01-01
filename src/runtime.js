@@ -3,7 +3,6 @@ import { Duplex } from 'node:stream';
 import { CoreClient } from './core.js';
 const quote = s => `'${s.replaceAll("'", "'\\''")}'`;
 export function sshArguments(connection) {
-  if (!connection.allowCoreAutoStart) throw new Error('SSH bridge auto-start permission is not enabled');
   const remote = `${connection.session ? `env ${quote(`HC_SESSION=${connection.session}`)} ` : ''}${quote(connection.hcPath)} connect`;
   return ['-T', '-oBatchMode=yes', '-oStrictHostKeyChecking=yes', '-oConnectTimeout=10', '-oClearAllForwardings=yes', '--', connection.destination, remote];
 }

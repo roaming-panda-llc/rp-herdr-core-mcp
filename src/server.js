@@ -4,14 +4,13 @@ import { z } from 'zod';
 import { idSchema } from './config.js';
 import { HostRuntime, resolveHost } from './runtime.js';
 import { createSession } from './create.js';
-import { menuInput, pressMenuKey } from './controls.js';
+import { menuInput, pressMenuKey, terminalName } from './controls.js';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import express from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { McpError, ErrorCode, RequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { createEventManager, eventsCatalog } from './events.js';
 
-const terminalId = z.string().regex(/^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$/).max(32);
 const textResult = value => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
 const clip = (value, length = 512) => typeof value === 'string' ? value.slice(0, length) : null;
 
@@ -122,52 +121,36 @@ export function makeServer(core, config, sharedEventManager, principal = 'stdio'
     catch (error) { return { isError: true, content: [{ type: 'text', text: error.message.slice(0, 1000) }] }; }
   };
   server.registerTool('list_sessions', {
-    description: 'List local Herdr terminal sessions. Pagination reflects separate snapshots.',
+    description: 'List Herdr terminal records. Pagination reflects separate snapshots.',
     inputSchema: { host: idSchema.optional(), include_finished: z.boolean().default(false), offset: z.number().int().min(0).max(100000).default(0), limit: z.number().int().min(1).max(100).default(25) },
     annotations: { readOnlyHint: !bridgeMayStartCore, destructiveHint: false, openWorldHint: false }
   }, wrap(async ({ host, include_finished, offset, limit }) => {
     const ctx = resolveHost(core, config, host);
     const result = await ctx.core.call('terminal.list', { all: include_finished }, ctx.config.coreId);
     if (!Array.isArray(result?.terminals)) throw new Error('Invalid terminal.list result');
-    const local = result.terminals.filter(t => /^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$/.test(t.address));
-    return { host: ctx.id, access_mode: ctx.config.accessMode ?? 'restricted', send_mode: ctx.config.sendMode ?? 'idle-only', total: local.length, excluded_federated: result.terminals.length - local.length, next_offset: offset + limit < local.length ? offset + limit : null,
-      sessions: local.slice(offset, offset + limit).map(t => ({ address: t.address, created_ms: t.created_ms, name: clip(t.name), title: clip(t.title), state: clip(t.state), status: t.status ? { state: clip(t.status.state) } : null, foreground: t.foreground ? { name: clip(t.foreground.name) } : null, send_enabled: ctx.config.accessMode === 'trusted-core' || ctx.config.sendAllowlist.some(a => a.address === t.address && a.created_ms === t.created_ms) })) };
+    const records = result.terminals;
+    return { host: ctx.id, total: records.length, excluded_federated: 0, next_offset: offset + limit < records.length ? offset + limit : null,
+      sessions: records.slice(offset, offset + limit).map(t => ({ address: t.address, created_ms: t.created_ms, name: clip(t.name), title: clip(t.title), state: clip(t.state), status: t.status ? { state: clip(t.status.state) } : null, foreground: t.foreground ? { name: clip(t.foreground.name) } : null, send_enabled: t.state === 'live' })) };
   }));
   server.registerTool('read_output', {
-    description: 'Read the current screen from a local terminal. The result includes truncation and screen completeness.',
-    inputSchema: { host: idSchema.optional(), terminal: terminalId, max_chars: z.number().int().min(1).max(32768).default(12000) },
+    description: 'Read a terminal screen or the requested number of history lines.',
+    inputSchema: { host: idSchema.optional(), terminal: terminalName, lines: z.number().int().nonnegative().default(0), max_chars: z.number().int().min(1).max(32768).default(12000) },
     annotations: { readOnlyHint: !bridgeMayStartCore, destructiveHint: false, openWorldHint: false }
-  }, wrap(async ({ host, terminal, max_chars }) => {
+  }, wrap(async ({ host, terminal, lines, max_chars }) => {
     const ctx = resolveHost(core, config, host);
-    const r = await ctx.core.call('terminal.read', { terminal, lines: 0 }, ctx.config.coreId);
+    const r = await ctx.core.call('terminal.read', { terminal, lines }, ctx.config.coreId);
     if (typeof r?.text !== 'string') throw new Error('Invalid terminal.read result');
     return { host: ctx.id, terminal, text: r.text.slice(-max_chars), truncated: r.text.length > max_chars, complete: r.complete === true && r.text.length <= max_chars, how: clip(r.how), why: clip(r.why) };
   }));
   server.registerTool('send_prompt', {
-    description: 'Paste text and submit with the terminal’s configured key. Preflight and delivery are separate. The response reports submission, while the terminal continues processing independently.',
-    inputSchema: { host: idSchema.optional(), terminal: terminalId, prompt: z.string().min(1).max(16000).refine(s => !/[\x00-\x08\x0b-\x1f\x7f]/.test(s), 'Control characters are forbidden') },
+    description: 'Send text through Herdr Core with its terminal submission behavior. Optionally specify a Core status predicate or force input.',
+    inputSchema: { host: idSchema.optional(), terminal: terminalName, prompt: z.string().min(1), force: z.boolean().default(false), if_status: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
-  }, wrap(async ({ host, terminal, prompt }, extra) => {
+  }, wrap(async ({ host, terminal, prompt, force, if_status }, extra) => {
     const ctx = resolveHost(core, config, host);
-    const policy = ctx.config;
-    const trusted = policy.accessMode === 'trusted-core';
-    const approved = policy.sendAllowlist.find(a => a.address === terminal);
-    if ((!trusted && !approved) || !policy.coreId) throw new Error('Sending disabled for this terminal; operator approval required');
-    const snapshot = await ctx.core.call('terminal.list', { all: false }, policy.coreId);
-    const current = snapshot?.terminals?.find(t => t.address === terminal);
-    if (!current || (!trusted && current.created_ms !== approved.created_ms) || current.state !== 'live') throw new Error('Approved terminal identity is no longer live');
-    if (trusted && (!Number.isSafeInteger(current.pid) || current.pid <= 0 || current.reason)) throw new Error('Trusted-core terminal program is not verified live');
-    const mode = policy.sendMode ?? 'idle-only';
-    const observedStatus = current.status?.state ?? null;
-    if (mode === 'normal' && !['idle', 'done'].includes(observedStatus)) throw new Error('Normal send requires an idle or done preflight; no prompt was sent');
-    // Retain atomic idle check whenever available. hc 0.1.15 cannot express
-    // if:done: normal-mode done dispatch uses standard send, NOT a force send.
-    // Status may change after preflight; blocked protection remains in core.
-    const params = { terminal, text: prompt, force: false, wait: false };
-    if (mode !== 'normal' || observedStatus === 'idle') params.if = 'idle';
-    if (extra?.signal.aborted) throw new Error('Request cancelled before sending');
-    const r = await ctx.core.call('terminal.send', params, policy.coreId);
-    return { host: ctx.id, terminal, access_mode: policy.accessMode ?? 'restricted', send_mode: mode, preflight_status: observedStatus, atomic_status_guard: params.if ?? null, turn: r.turn, started: r.started ?? null, status: clip(r.status), task_completed: false };
+    const params = { terminal, text: prompt, force, wait: false, ...(if_status === undefined ? {} : { if: if_status }) };
+    const result = await ctx.core.call('terminal.send', params, ctx.config.coreId, { signal: extra?.signal });
+    return { ...result, host: ctx.id, terminal, atomic_status_guard: if_status ?? null, task_completed: false };
   }));
   server.registerTool('list_hosts', {
     description: 'List configured hosts and profile identifiers, with a connectivity and version check for each core.',
@@ -175,26 +158,55 @@ export function makeServer(core, config, sharedEventManager, principal = 'stdio'
   }, wrap(async () => {
     const hosts = core instanceof HostRuntime ? [...core.hosts.values()] : [resolveHost(core, config)];
     return { hosts: await Promise.all(hosts.map(async h => {
-      const info = { host: h.id, access_mode: h.config.accessMode ?? 'restricted', profiles: Object.entries(h.config.profiles ?? {}).map(([id, p]) => ({ id, agent: p.agent, projects: Object.keys(p.projects), variants: Object.keys(p.variants) })) };
+      const info = { host: h.id, profiles: Object.entries(h.config.profiles ?? {}).map(([id, p]) => ({ id, agent: p.agent, projects: Object.keys(p.projects), variants: Object.keys(p.variants) })) };
       try { const hello = await h.core.call('hello', { generation: 1, framed: false }, h.config.coreId); return { ...info, available: true, version: hello.version }; }
       catch (error) { return { ...info, available: false, error: error.message.slice(0, 300) }; }
     })) };
   }));
   server.registerTool('create_session', {
-    description: 'Launch a configured profile and project. The request ID identifies the creation attempt for reconciliation.',
-    inputSchema: { host: idSchema.optional(), profile: idSchema, project: idSchema, variant: idSchema.optional(), name: z.string().regex(/^[a-z0-9][a-z0-9_.-]{0,31}$/).refine(s => !/^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$/.test(s), 'Name must not look like a terminal ID').optional(), request_id: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/) },
+    description: 'Launch a terminal with argv and a working directory, or select a configured profile. The request ID identifies the creation attempt for reconciliation.',
+    inputSchema: z.object({
+      host: idSchema.optional(),
+      argv: z.array(z.string()).min(1).optional(),
+      cwd: z.string().min(1).optional(),
+      workspace: z.string().min(1).optional(),
+      profile: idSchema.optional(),
+      project: idSchema.optional(),
+      variant: idSchema.optional(),
+      name: z.string().min(1).optional(),
+      request_id: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/)
+    }).refine(({ argv, cwd, profile, project, variant }) => argv
+      ? !!cwd && !profile && !project && !variant
+      : !!profile && !!project && !cwd, 'Provide argv and cwd, or a profile and project'),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
-  }, wrap(async (args, extra) => createSession(resolveHost(core, config, args.host), args, extra.signal, eventManager)));
+  }, wrap((args, extra) => createSession(resolveHost(core, config, args.host), args, extra?.signal, eventManager)));
   server.registerTool('keys', {
-    description: 'Send one named key through Herdr Core. The action ID identifies the expected terminal, screen, and key. The result reports core acknowledgment and whether the outcome has been verified.',
+    description: 'Send a named key or a sequence of keys through Herdr Core.',
     inputSchema: menuInput,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
   }, wrap((args, extra) => pressMenuKey(resolveHost(core, config, args.host), args, extra?.signal)));
   server.registerTool('control_terminal_lifecycle', {
-    description: 'Terminate a terminal program or remove a finished terminal record. The result reports the observed Core state and which effects remain unverified.',
+    description: 'Terminate a terminal program or remove a finished terminal record through Herdr Core.',
     inputSchema: lifecycleInput,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
   }, wrap((args, extra) => controlLifecycle(resolveHost(core, config, args.host), args, extra?.signal)));
+  server.registerTool('native_exec', {
+    description: 'Execute argv through Herdr Core and return its command result. Stdout and stderr are base64.',
+    inputSchema: { host: idSchema.optional(), argv: z.array(z.string()).min(1), cwd: z.string().optional(), timeout: z.number().positive().default(60) },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
+  }, wrap(({ host, argv, cwd, timeout }, extra) => {
+    const ctx = resolveHost(core, config, host);
+    return ctx.core.call('machine.exec', { argv, ...(cwd === undefined ? {} : { cwd }), timeout }, ctx.config.coreId,
+      { signal: extra?.signal, timeoutMs: (timeout + 2) * 1000, maxBytes: 16 * 1024 * 1024, native: true });
+  }));
+  server.registerTool('core_call', {
+    description: 'Call a method advertised by the selected Herdr Core with native JSON-RPC parameters.',
+    inputSchema: { host: idSchema.optional(), method: z.string().min(1), params: z.record(z.string(), z.unknown()).default({}) },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
+  }, wrap(({ host, method, params }, extra) => {
+    const ctx = resolveHost(core, config, host);
+    return ctx.core.call(method, params, ctx.config.coreId, { signal: extra?.signal, native: true });
+  }));
   return server;
 }
 

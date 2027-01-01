@@ -3,18 +3,21 @@ const addressPattern = /^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$/;
 const digest = value => createHash('sha256').update(value).digest('hex');
 export async function createSession(host, input, signal, eventManager) {
   const { config, core, ledger } = host;
-  if (config.accessMode !== 'trusted-core' || !config.coreId || !ledger) throw new Error('Session creation requires an explicitly trusted configured core');
-  const profile = config.profiles && Object.hasOwn(config.profiles, input.profile) ? config.profiles[input.profile] : null;
-  if (!profile) throw new Error('Unknown configured agent profile');
-  const cwd = Object.hasOwn(profile.projects, input.project) ? profile.projects[input.project] : null;
-  if (!cwd) throw new Error('Unknown approved project directory');
-  const variant = input.variant === undefined ? [] : Object.hasOwn(profile.variants, input.variant) ? profile.variants[input.variant] : null;
-  if (!variant) throw new Error('Unknown configured model/provider variant');
-  const profileArgs = Array.isArray(profile.args) ? profile.args : [];
-  const argv = [profile.executable, ...profileArgs, ...variant];
+  if (!ledger) throw new Error('Session creation requires a host runtime');
+  let { argv, cwd } = input;
+  let desktopSpace = input.workspace;
+  if (!argv) {
+    const profile = config.profiles && Object.hasOwn(config.profiles, input.profile) ? config.profiles[input.profile] : null;
+    if (!profile) throw new Error('Unknown configured agent profile');
+    cwd = Object.hasOwn(profile.projects, input.project) ? profile.projects[input.project] : null;
+    if (!cwd) throw new Error('Unknown configured project directory');
+    const variant = input.variant === undefined ? [] : Object.hasOwn(profile.variants, input.variant) ? profile.variants[input.variant] : null;
+    if (!variant) throw new Error('Unknown configured model/provider variant');
+    argv = [profile.executable, ...(profile.args ?? []), ...variant];
+    desktopSpace ??= Object.hasOwn(profile.desktopSpaces ?? {}, input.project) ? profile.desktopSpaces[input.project] : undefined;
+  }
   const name = input.name ?? `mcp-${digest(input.request_id).slice(0, 20)}`;
-  const fingerprint = digest(JSON.stringify({ argv, cwd, name }));
-  const desktopSpace = profile.desktopSpaces && Object.prototype.hasOwnProperty.call(profile.desktopSpaces, input.project) ? profile.desktopSpaces[input.project] : null;
+  const fingerprint = digest(JSON.stringify({ argv, cwd, name, ...(input.workspace ? { workspace: input.workspace } : {}) }));
   const cached = ledger.get(input.request_id);
   if (cached) {
     if (cached.fingerprint !== fingerprint) throw new Error('request_id already used with different creation parameters');
@@ -23,7 +26,9 @@ export async function createSession(host, input, signal, eventManager) {
   }
   if (ledger.size >= 256) throw new Error('Creation request ledger is full; reconcile outstanding requests before restarting adapter');
   const result = (async () => {
-    const labels = { rp_mcp_request: input.request_id, rp_mcp_fingerprint: fingerprint, rp_mcp_profile: input.profile, rp_mcp_project: input.project };
+    const labels = { rp_mcp_request: input.request_id, rp_mcp_fingerprint: fingerprint };
+    if (input.profile) labels.rp_mcp_profile = input.profile;
+    if (input.project) labels.rp_mcp_project = input.project;
     if (desktopSpace) labels['herdr.space'] = desktopSpace;
     const snapshot = await core.call('terminal.list', { all: true, labels: { rp_mcp_request: input.request_id } }, config.coreId);
     if (!Array.isArray(snapshot?.terminals)) throw new Error('Cannot reconcile creation request: invalid terminal list');

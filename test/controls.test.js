@@ -74,14 +74,6 @@ test('cancellation during core handshake prevents key dispatch', async t => {
   await assert.rejects(f.core.call('terminal.keys', { terminal: 't1', keys: ['enter'] }, 'test-core', { signal: controller.signal }), /cancelled/);
   assert.ok(!f.calls.some(c => c.method === 'terminal.keys'));
 });
-test('send_prompt still rejects Escape and other raw controls before touching core', async t => {
-  const server = makeServer({ call() { assert.fail('Raw controls must never reach core'); } }, { sendAllowlist: [] });
-  const client = new Client({ name: 'test', version: '1' });
-  const [a, b] = InMemoryTransport.createLinkedPair(); await server.connect(a); await client.connect(b);
-  t.after(async () => { await client.close(); await server.close(); });
-  for (const prompt of ['\x1b', '\x03', '\r']) assert.equal((await client.callTool({ name: 'send_prompt', arguments: { terminal: 't1', prompt } })).isError, true);
-});
-
 test('approval expiring during core handshake prevents key dispatch', async t => {
   const f = await wire(t, 'slow-hello');
   await assert.rejects(f.core.call('terminal.keys', { terminal: 't1', keys: ['enter'] }, 'test-core', { deadlineMs: Date.now() + 15 }), /expired before dispatch/);

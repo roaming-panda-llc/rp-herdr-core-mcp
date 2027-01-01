@@ -1,25 +1,22 @@
 import { z } from 'zod';
-import { lifecyclePolicy } from './lifecycle.js';
 import path from 'node:path';
-import { menuPolicy } from './controls.js';
 export const idSchema = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/);
 const absolutePath = z.string().min(1).max(1024).refine(s => s.startsWith('/') && !/[\x00-\x1f\x7f]/.test(s) && path.posix.normalize(s) === s, 'Use a normalized absolute Unix path');
-const terminalId = z.string().regex(/^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$/).max(32);
 const spaceId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/).max(128);
 const policy = {
-  // Retain startup compatibility with configurations for the retired Escape tool.
+  // Accept settings from existing installations without applying adapter write policies.
   escape: z.unknown().optional(),
-  menu: menuPolicy.optional(),
-  lifecycle: lifecyclePolicy.optional(),
+  menu: z.unknown().optional(),
+  lifecycle: z.unknown().optional(),
   coreId: z.string().min(1).max(256).optional(),
-  accessMode: z.enum(['restricted', 'trusted-core']).default('restricted'),
-  sendMode: z.enum(['idle-only', 'normal']).default('idle-only'),
-  sendAllowlist: z.array(z.object({ address: terminalId, created_ms: z.number().int().nonnegative().safe() }).strict()).max(100).default([]),
+  accessMode: z.unknown().default('restricted'),
+  sendMode: z.unknown().default('idle-only'),
+  sendAllowlist: z.unknown().default([]),
   timeoutMs: z.number().int().min(100).max(60000).default(15000)
 };
 const argument = z.string().max(1024).refine(s => !/[\x00-\x1f\x7f]/.test(s), 'No control characters');
 const profile = z.object({
-  agent: z.enum(['pi', 'claude']),
+  agent: z.string().min(1),
   executable: absolutePath,
   args: z.array(argument).max(40).default([]),
   variants: z.record(idSchema, z.array(argument).max(20)).default({}).refine(v => Object.keys(v).length <= 16, 'At most 16 variants'),
@@ -38,9 +35,6 @@ const host = z.object({
   profiles: z.record(idSchema, profile).default({})
 }).strict().superRefine((v, c) => {
   if (!v.coreId) c.addIssue({ code: 'custom', message: 'Every named host requires a pinned coreId' });
-  if (v.connection.type === 'ssh' && !v.connection.allowCoreAutoStart) c.addIssue({ code: 'custom', message: 'SSH hc connect may auto-start core; explicit allowCoreAutoStart:true is required' });
-  if (Object.keys(v.profiles).length > 8) c.addIssue({ code: 'custom', message: 'At most 8 profiles per host' });
-  if (Object.keys(v.profiles).length && v.accessMode !== 'trusted-core') c.addIssue({ code: 'custom', message: 'Creation profiles require explicit trusted-core access' });
 });
 const events = z.object({
   enabled: z.boolean().default(false),
@@ -58,9 +52,7 @@ export const configSchema = z.object({
   events: events.optional()
 }).strict().superRefine((v, c) => {
   if (!!v.hosts === !!v.socketPath) c.addIssue({ code: 'custom', message: 'Configure either legacy socketPath or named hosts, not both' });
-  if (v.hosts && (v.escape || v.menu || v.lifecycle || v.coreId || v.sendAllowlist.length || v.accessMode !== 'restricted' || v.sendMode !== 'idle-only')) c.addIssue({ code: 'custom', message: 'Set write policies inside each named host, not at top level' });
   if (v.hosts && (Object.keys(v.hosts).length < 1 || Object.keys(v.hosts).length > 16 || !v.defaultHost || !Object.hasOwn(v.hosts, v.defaultHost))) c.addIssue({ code: 'custom', message: 'Configure 1–16 hosts and an existing defaultHost' });
   if (!v.hosts && v.defaultHost && v.defaultHost !== 'local') c.addIssue({ code: 'custom', message: 'Legacy defaultHost must be local' });
-  if (!v.hosts && (v.menu?.enabled || v.lifecycle?.enabled || v.sendAllowlist.length || v.accessMode === 'trusted-core') && !v.coreId) c.addIssue({ code: 'custom', message: 'Writes require coreId' });
   if (v.transport === 'http' && !v.publicOrigin) c.addIssue({ code: 'custom', message: 'HTTP requires publicOrigin' });
 });

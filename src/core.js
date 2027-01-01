@@ -2,8 +2,6 @@ import net from 'node:net';
 
 export const TESTED_CORE_VERSIONS = Object.freeze(['0.1.15', '0.1.16', '0.1.17']);
 
-// Escape validation is separate from the broader send/create compatibility list.
-
 export class CoreError extends Error {}
 export class CoreClient {
   constructor({ socketPath, timeoutMs = 15000, maxBytes = 1048576, maxConnections = 8, connect = net.createConnection, warn = message => console.error(message) }) {
@@ -16,7 +14,7 @@ export class CoreClient {
     this.closed = true;
     for (const socket of this.sockets) socket.destroy(new CoreError('Adapter shutting down'));
   }
-  call(method, params, expectedCoreId, { signal, deadlineMs, requiredVersion } = {}) {
+  call(method, params, expectedCoreId, { signal, deadlineMs, native, timeoutMs = this.timeoutMs, maxBytes = this.maxBytes } = {}) {
     if (this.closed || this.sockets.size >= this.maxConnections) return Promise.reject(new CoreError('Adapter unavailable or busy; no request was sent'));
     return new Promise((resolve, reject) => {
       const socket = this.connect({ path: this.socketPath });
@@ -31,7 +29,8 @@ export class CoreClient {
         if (error) {
           const sendDispatched = ['terminal.send', 'terminal.keys', 'terminal.kill', 'terminal.rm'].includes(method) && sent;
           const createDispatched = method === 'terminal.run' && sent;
-          const suffix = knownNotDelivered ? '; delivery: NOT SENT (core status check rejected before typing); no automatic retry' : createDispatched ? '; creation outcome is UNKNOWN: reconcile request_id before any new attempt; no automatic retry' : sendDispatched ? '; delivery is UNKNOWN: inspect the terminal before any retry; no automatic retry' : '';
+          const nativeDispatched = native && sent;
+          const suffix = knownNotDelivered ? '; delivery: NOT SENT (core status check rejected before typing); no automatic retry' : createDispatched ? '; creation outcome is UNKNOWN: reconcile request_id before any new attempt; no automatic retry' : sendDispatched ? '; delivery is UNKNOWN: inspect the terminal before any retry; no automatic retry' : nativeDispatched ? '; outcome is UNKNOWN after dispatch; reconcile before retrying' : '';
           const failure = new CoreError(`${error}${suffix}`);
           if (knownNotDelivered) failure.delivery = 'not_sent';
           else if (sendDispatched) failure.delivery = 'unknown';
@@ -39,7 +38,7 @@ export class CoreClient {
           reject(failure);
         } else resolve(result);
       };
-      const timer = setTimeout(() => finish('Core request timed out'), this.timeoutMs);
+      const timer = setTimeout(() => finish('Core request timed out'), timeoutMs);
       socket.on('error', () => finish('Core connection failed'));
       socket.on('end', () => finish('Core closed before replying'));
       socket.on('close', () => finish('Core connection closed'));
@@ -47,7 +46,7 @@ export class CoreClient {
       socket.once('connect', () => write(1, 'hello', { generation: 1, framed: false }));
       socket.on('data', chunk => {
         total += chunk.length;
-        if (total > this.maxBytes) return finish('Core response exceeded the byte limit');
+        if (total > maxBytes) return finish('Core response exceeded the byte limit');
         buffer = Buffer.concat([buffer, chunk]);
         let end;
         while (!settled && (end = buffer.indexOf(10)) >= 0) {
@@ -67,7 +66,6 @@ export class CoreClient {
             const hello = message.result;
             if (typeof hello?.version !== 'string' || !/^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?$/.test(hello.version) || hello.version.length > 128 || hello.generation !== 1 || hello.framed !== false || (!Array.isArray(hello.methods) || !hello.methods.every(m => typeof m === 'string') || !hello.methods.includes(method))) return finish('Core is not compatible: invalid version metadata, generation, framing or required method');
             if (expectedCoreId && hello.core?.id !== expectedCoreId) return finish('Core identity mismatch; request not sent');
-            if (requiredVersion && hello.version !== requiredVersion) return finish('Core version does not match this reviewed control; no request was sent');
             testedVersion = TESTED_CORE_VERSIONS.includes(hello.version);
             if (!testedVersion && !this.warnedVersions.has(hello.version) && this.warnedVersions.size < 16) {
               this.warnedVersions.add(hello.version);

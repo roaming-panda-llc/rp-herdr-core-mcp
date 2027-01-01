@@ -44,15 +44,12 @@ async function setup(t, cfg = configuration(), overrides = []) {
 }
 const data = r => JSON.parse(r.content[0].text);
 const createArgs = { profile: 'coding', project: 'demo', variant: 'fast', request_id: 'request-001' };
-test('legacy config remains restricted/default local and forbids ambiguous host configuration', () => {
-  const c = configSchema.parse({ socketPath: '/tmp/core.sock' });
-  assert.equal(c.accessMode, 'restricted'); assert.equal(c.sendMode, 'idle-only');
-  for (const extra of [{ hosts: {} }, { defaultHost: 'other' }, { accessMode: 'trusted-core' }]) assert.throws(() => configSchema.parse({ socketPath: '/tmp/core.sock', ...extra }));
-});
-test('named hosts require explicit identities, default selection and SSH auto-start approval', () => {
+test('host config retains endpoint identity and validates routing', () => {
   const c = configuration();
-  for (const mutate of [v => delete v.hosts.remote.coreId, v => v.hosts.remote.connection.destination = 'worker.example', v => v.accessMode = 'trusted-core', v => v.hosts.remote.connection.allowCoreAutoStart = false, v => delete v.hosts.remote.connection.session, v => v.hosts.remote.connection.session = '..', v => v.defaultHost = 'missing', v => v.hosts.local.accessMode = 'restricted']) {
-    const copy = structuredClone(c); mutate(copy); assert.throws(() => configSchema.parse(copy));
+  for (const mutate of [v => delete v.hosts.remote.coreId, v => v.hosts.remote.connection.destination = 'worker.example', v => delete v.hosts.remote.connection.session, v => v.hosts.remote.connection.session = '..', v => v.defaultHost = 'missing']) {
+    const copy = structuredClone(c);
+    mutate(copy);
+    assert.throws(() => configSchema.parse(copy));
   }
 });
 test('SSH command is operator-only fixed arg array with strict host keys and session quoting', () => {
@@ -61,7 +58,7 @@ test('SSH command is operator-only fixed arg array with strict host keys and ses
   assert.ok(args.includes('-oStrictHostKeyChecking=yes')); assert.ok(args.includes('-oBatchMode=yes'));
   assert.equal(args.at(-2), 'agent@worker.example');
   assert.equal(args.at(-1), "env 'HC_SESSION=chosen' '/opt/owner'\\''s/hc' connect");
-  assert.throws(() => sshArguments({ ...conn, allowCoreAutoStart: false }));
+  assert.deepEqual(sshArguments({ ...conn, allowCoreAutoStart: false }), sshArguments(conn));
 });
 test('host selection is isolated, pinned on reads, and never falls back', async t => {
   const { client, cores } = await setup(t);
@@ -92,18 +89,18 @@ test('create launches exact configured argv/cwd without a shell or task, verifie
   assert.equal((await client.callTool({ name: 'send_prompt', arguments: { terminal: result.terminal, prompt: 'approved task' } })).isError, undefined);
   assert.equal(cores[1].calls.length, 0);
 });
-test('restricted host cannot create or implicitly gain write access', async t => {
+test('direct launch accepts argv, cwd and workspace without a configured profile', async t => {
   const { client, cores } = await setup(t);
-  assert.equal((await client.callTool({ name: 'create_session', arguments: { ...createArgs, host: 'remote' } })).isError, true);
-  assert.equal((await client.callTool({ name: 'send_prompt', arguments: { host: 'remote', terminal: 't1', prompt: 'hello' } })).isError, true);
-  assert.equal(cores[1].calls.length, 0);
-});
-test('caller cannot select arbitrary project paths, variants, profiles or a shell line', async t => {
-  const { client, cores } = await setup(t);
-  for (const change of [{ project: '../outside' }, { project: 'missing' }, { variant: '--model=evil' }, { variant: 'missing' }, { profile: 'constructor' }, { name: 'bad;name' }, { name: '-foo' }, { name: '.foo' }, { name: 't1b' }]) {
-    assert.equal((await client.callTool({ name: 'create_session', arguments: { ...createArgs, ...change } })).isError, true);
-  }
-  assert.equal(cores[0].calls.filter(c => c.method === 'terminal.run').length, 0);
+  const result = data(await client.callTool({
+    name: 'create_session',
+    arguments: { host: 'remote', argv: ['pi', '--continue'], cwd: '/srv/demo', workspace: 'pcb-jig', request_id: 'direct-start' }
+  }));
+  assert.equal(result.ready, true);
+  const run = cores[1].calls.find(c => c.method === 'terminal.run').params;
+  assert.deepEqual(run.argv, ['pi', '--continue']);
+  assert.equal(run.cwd, '/srv/demo');
+  assert.equal(run.labels['herdr.space'], 'pcb-jig');
+  assert.equal(cores[0].calls.length, 0);
 });
 test('concurrent/repeated request IDs share one run and differing parameters conflict', async t => {
   const { client, cores } = await setup(t);
@@ -180,12 +177,6 @@ test('creation cancellation after reconciliation prevents terminal.run', async t
   setTimeout(() => abort.abort(), 10); await assert.rejects(result);
   await new Promise(r => setTimeout(r, 100));
   assert.equal(core.calls.filter(c => c.method === 'terminal.run').length, 0);
-});
-test('trusted-core still refuses a lost/absent program before sending', async t => {
-  const { client, cores } = await setup(t);
-  cores[0].records = [{ address: 't1', created_ms: 1, state: 'live', pid: null, reason: 'holder_lost', status: { state: 'idle' } }];
-  assert.equal((await client.callTool({ name: 'send_prompt', arguments: { terminal: 't1', prompt: 'hello' } })).isError, true);
-  assert.equal(cores[0].calls.filter(c => c.method === 'terminal.send').length, 0);
 });
 test('creation ledger rejects growth at its bound rather than evicting uncertain requests', async t => {
   const { client, runtime, cores } = await setup(t);

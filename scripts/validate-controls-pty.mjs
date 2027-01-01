@@ -5,7 +5,6 @@ import { spawn, execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdtemp, mkdir, writeFile, readFile, rm, access } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CoreClient } from '../src/core.js';
 import { controlLifecycle } from '../src/lifecycle.js';
@@ -66,35 +65,23 @@ try {
       return t?.status?.state === status && t.state === 'live' && t.pid > 0 ? t : null;
     }, `status ${status}`);
     ownedPids.push(current.pid);
-    const screen = await waitFor(async () => { const s = await call('terminal.read', { terminal, lines: 0 }); return s.complete && s.text.includes('MENU SYNTHETIC READY') ? s : null; }, 'complete ready screen');
-    const action_id = `test_${mode}_${status}_${key}`;
-    const ctx = { id: 'synthetic', core, config: { coreId, menu: { enabled: true, approvals: [{
-      action_id, terminal, created_ms: current.created_ms, pid: current.pid, action: 'interact-nonapproval-menu',
-      key, selection_text: 'Selected: blue', status,
-      screen_sha256: createHash('sha256').update(screen.text).digest('hex'), expires_ms: Date.now() + 5000
-    }] } } };
-    const args = { key, host: 'synthetic', terminal, action_id, inspected_and_authorized: true };
-    const result = await pressMenuKey(ctx, args);
+    await waitFor(async () => { const s = await call('terminal.read', { terminal, lines: 0 }); return s.complete && s.text.includes('MENU SYNTHETIC READY') ? s : null; }, 'complete ready screen');
+    const ctx = { id: 'synthetic', core, config: { coreId } };
+    const result = await pressMenuKey(ctx, { key, terminal });
     assert.equal(result.delivery, 'core_acknowledged');
-    assert.equal(result.outcome, 'unverified');
     const expected = { up:'1b5b41',down:'1b5b42',left:'1b5b44',right:'1b5b43',tab:'09',space:'20',enter:'0d' }[key];
     const bytes = await waitFor(async () => { try { const r = await readFile(receipt, 'utf8'); return r.length >= expected.length ? r : false; } catch { return false; } }, 'PTY receipt');
     assert.equal(bytes, expected);
     const after = await waitFor(async () => { const s = await call('terminal.read', { terminal, lines: 0 }); return s.text.includes(`RECEIVED:${expected}`) ? s : null; }, 'post-action screen readback');
     assert.ok(after.complete);
     if (['enter','space'].includes(key)) assert.ok(after.text.includes('CHOSEN:blue'), 'synthetic menu confirmed the inspected choice');
-    await assert.rejects(pressMenuKey(ctx, args), /already attempted/);
-    await delay(100); assert.equal(await readFile(receipt, 'utf8'), expected, 'no duplicate key');
-    cases.push({ mode, status, key, bytes, readback: true, replay_rejected: true });
+    cases.push({ mode, status, key, bytes, readback: true });
     if (lifecycle) {
-      for (const action of ['terminate','remove_finished']) {
-        const target = (await call('terminal.list', { all:true })).terminals.find(t => t.address === terminal);
-        const inspected = await call('terminal.read', { terminal, lines:0 });
-        const action_id = `life_${mode}_${status}_${action}`;
-        ctx.config.lifecycle = { enabled:true, approvals:[{ action_id, terminal, created_ms:target.created_ms, pid:target.pid, action, status:target.status?.state ?? null, screen_sha256:createHash('sha256').update(inspected.text).digest('hex'), expires_ms:Date.now()+5000, work_preserved:true, include_process_tree:true,termination_scope:'root-and-all-local-remote-descendants',remove_terminal_artifacts:true, accept_nonatomic_targeting:true, purpose:'explicit-user-request' }] };
-        const result = await controlLifecycle(ctx, { host:'synthetic',terminal,action_id,action,inspected_and_authorized:true });
-        assert.equal(result.verified,true);
-        cases.push({mode,status,action,observation:result.observation});
+      for (const action of ['terminate', 'remove_finished']) {
+        const { result } = await controlLifecycle(ctx, { terminal, action });
+        if (action === 'terminate') assert.equal(result.state, 'finished');
+        else assert.equal(result.removed, terminal);
+        cases.push({ mode, status, action });
       }
     } else await call('terminal.kill', { terminal });
   }
