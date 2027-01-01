@@ -106,33 +106,43 @@ test('shutdown rejects active calls and prevents new ones', async t => {
   const pending = f.core.call('terminal.list', {}); f.core.close();
   await assert.rejects(pending); await assert.rejects(f.core.call('terminal.list', {}), /unavailable/);
 });
-test('config rejects accidental write enablement and unknown options', () => {
-  assert.throws(() => configSchema.parse({ socketPath: '/tmp/a', sendAllowlist: [{ address: 't1', created_ms: 1 }] }));
-  assert.throws(() => configSchema.parse({ socketPath: '/tmp/a', shell: 'sh' }));
+test('existing configs accept retired write policy fields', () => {
+  const config = configSchema.parse({ socketPath: '/tmp/a', sendAllowlist: [{ address: 't1', created_ms: 1 }] });
+  assert.equal(config.sendAllowlist[0].address, 't1');
+  assert.throws(() => configSchema.parse({ socketPath: '/tmp/a', unknown: true }));
 });
-test('tools list, bounded read/list and disabled send', async t => {
-  const f = await fixture(t, (m, reply) => reply(m.method === 'terminal.list' ? { terminals: [{ address: 't1', created_ms: 1, title: 'a'.repeat(5000), status: { state: 'idle' } }, { address: 'remote/t2' }] } : { text: 'abcxyz', complete: true, how: 'screen' }));
+test('list exposes federated records and read preserves truncation', async t => {
+  const f = await fixture(t, (m, reply) => reply(m.method === 'terminal.list'
+    ? { terminals: [{ address: 't1', title: 'a'.repeat(5000) }, { address: 'remote/t2' }] }
+    : { text: 'abcxyz', complete: true }));
   const client = await clientFor(t, f.core);
-  assert.deepEqual((await client.listTools()).tools.map(t => t.name), ['list_sessions', 'read_output', 'send_prompt', 'list_hosts', 'create_session', 'keys', 'control_terminal_lifecycle']);
   const list = unpack(await client.callTool({ name: 'list_sessions', arguments: {} }));
-  assert.equal(list.total, 1); assert.equal(list.sessions[0].title.length, 512);
-  const output = unpack(await client.callTool({ name: 'read_output', arguments: { terminal: 't1', max_chars: 3 } }));
-  assert.equal(output.text, 'xyz'); assert.equal(output.complete, false);
-  const send = await client.callTool({ name: 'send_prompt', arguments: { terminal: 't1', prompt: 'hello' } });
-  assert.equal(send.isError, true); assert.ok(!f.calls.some(c => c.method === 'terminal.send'));
+  assert.equal(list.total, 2);
+  assert.equal(list.sessions[0].title.length, 512);
+  const output = unpack(await client.callTool({ name: 'read_output', arguments: { terminal: 'remote/t2', max_chars: 3, lines: 10 } }));
+  assert.deepEqual(f.calls.at(-1).params, { terminal: 'remote/t2', lines: 10 });
+  assert.equal(output.text, 'xyz');
+  assert.equal(output.complete, false);
 });
-test('approved send pins core and terminal creation and enforces idle, not force or wait', async t => {
-  const f = await fixture(t, (m, reply) => reply(m.method === 'terminal.list' ? { terminals: [{ address: 't1', created_ms: 123, state: 'live' }] } : { turn: 5, started: null }));
-  const client = await clientFor(t, f.core, { coreId: 'test-core', sendAllowlist: [{ address: 't1', created_ms: 123 }] });
-  const result = unpack(await client.callTool({ name: 'send_prompt', arguments: { terminal: 't1', prompt: 'hello\nthere' } }));
+test('send forwards shell input directly and keeps optional native status and force controls', async t => {
+  const f = await fixture(t, (_m, reply) => reply({ turn: 5, started: null }));
+  const client = await clientFor(t, f.core, { coreId: 'test-core', sendAllowlist: [], sendMode: 'idle-only' });
+  const result = unpack(await client.callTool({ name: 'send_prompt', arguments: { terminal: 't1', prompt: 'pi' } }));
   assert.equal(result.task_completed, false);
-  assert.deepEqual(f.calls.at(-1).params, { terminal: 't1', text: 'hello\nthere', if: 'idle', force: false, wait: false });
+  assert.deepEqual(f.calls.map(c => c.method), ['hello', 'terminal.send']);
+  assert.deepEqual(f.calls.at(-1).params, { terminal: 't1', text: 'pi', force: false, wait: false });
+  await client.callTool({ name: 'send_prompt', arguments: { terminal: 't1', prompt: 'hello', if_status: 'working', force: true } });
+  assert.deepEqual(f.calls.at(-1).params, { terminal: 't1', text: 'hello', if: 'working', force: true, wait: false });
 });
-test('reused terminal id cannot receive prompt', async t => {
-  const f = await fixture(t, (_m, reply) => reply({ terminals: [{ address: 't1', created_ms: 999, state: 'live' }] }));
-  const client = await clientFor(t, f.core, { coreId: 'test-core', sendAllowlist: [{ address: 't1', created_ms: 123 }] });
-  assert.equal((await client.callTool({ name: 'send_prompt', arguments: { terminal: 't1', prompt: 'hello' } })).isError, true);
-  assert.ok(!f.calls.some(c => c.method === 'terminal.send'));
+test('native invocation forwards the method and its parameters and checks Core capability', async t => {
+  const f = await fixture(t, (_m, reply) => reply({ code: 0 }), { methods: ['machine.exec'] });
+  const client = await clientFor(t, f.core, { coreId: 'test-core' });
+  const params = { argv: ['true'], cwd: '/tmp' };
+  assert.deepEqual(unpack(await client.callTool({ name: 'core_call', arguments: { method: 'machine.exec', params } })), { code: 0 });
+  assert.deepEqual(f.calls.at(-1).params, params);
+  const response = await client.callTool({ name: 'core_call', arguments: { method: 'unknown' } });
+  assert.equal(response.isError, true);
+  assert.equal(f.calls.some(c => c.method === 'unknown'), false);
 });
 test('MCP stdio child discovers and reads through mock core and closes cleanly', { skip: !realTransport }, async t => {
   const f = await fixture(t, (_m, reply) => reply({ text: 'mock screen', complete: true, how: 'screen' }));
@@ -140,7 +150,7 @@ test('MCP stdio child discovers and reads through mock core and closes cleanly',
   const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('src/index.js'), config], stderr: 'pipe' });
   const client = new Client({ name: 'test', version: '1' });
   t.after(() => client.close()); await client.connect(transport);
-  assert.equal((await client.listTools()).tools.length, 7);
+  assert.equal((await client.listTools()).tools.length, 9);
   assert.equal(unpack(await client.callTool({ name: 'read_output', arguments: { terminal: 't1' } })).text, 'mock screen');
   await client.close();
 });
@@ -184,7 +194,7 @@ test('HTTP fails closed, rejects origin/host/body and serves authenticated offic
   const client = new Client({ name: 'test', version: '1' });
   t.after(() => client.close());
   await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers } }));
-  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ['list_sessions', 'read_output', 'send_prompt', 'list_hosts', 'create_session', 'keys', 'control_terminal_lifecycle']);
+  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ['list_sessions', 'read_output', 'send_prompt', 'list_hosts', 'create_session', 'keys', 'control_terminal_lifecycle', 'native_exec', 'core_call']);
   assert.equal(unpack(await client.callTool({ name: 'list_sessions', arguments: {} })).total, 0);
 });
 
@@ -200,7 +210,7 @@ test('stdio process starts, discovers tools, and exits on client close without h
   const client = new Client({ name: 'test', version: '1' });
   t.after(async () => { await client.close(); await rm(dir, { recursive: true, force: true }); });
   await client.connect(transport);
-  assert.equal((await client.listTools()).tools.length, 7);
+  assert.equal((await client.listTools()).tools.length, 9);
   await client.close();
 });
 
@@ -224,22 +234,6 @@ test('HTTP auth middleware enforces bearer, host and origin without a listener',
     assert.equal(status, expected);
   }
 });
-test('cancellation during preflight never begins a send', async t => {
-  let sent = false;
-  const core = { async call(method) {
-    if (method === 'terminal.send') { sent = true; return { turn: 1 }; }
-    await new Promise(resolve => setTimeout(resolve, 60));
-    return { terminals: [{ address: 't1', created_ms: 1, state: 'live' }] };
-  } };
-  const client = await clientFor(t, core, { coreId: 'test-core', sendAllowlist: [{ address: 't1', created_ms: 1 }] });
-  const controller = new AbortController();
-  const result = client.callTool({ name: 'send_prompt', arguments: { terminal: 't1', prompt: 'hello' } }, undefined, { signal: controller.signal });
-  setTimeout(() => controller.abort(), 10);
-  await assert.rejects(result);
-  await new Promise(resolve => setTimeout(resolve, 100));
-  assert.equal(sent, false);
-});
-
 function probeGuard(method, path, headers = {}) {
   const token = 'test-only-not-a-real-secret-'.repeat(3);
   const core = { call() { assert.fail('Metadata/auth guard must never access hc'); } };
@@ -295,51 +289,6 @@ test('valid MCP bearer still advances and metadata does not mutate send configur
   assert.deepEqual(config.sendAllowlist, []);
 });
 
-test('sendMode defaults to idle-only and only accepts explicit supported modes', () => {
-  assert.equal(configSchema.parse({ socketPath: '/tmp/a' }).sendMode, 'idle-only');
-  assert.equal(configSchema.parse({ socketPath: '/tmp/a', sendMode: 'normal' }).sendMode, 'normal');
-  assert.throws(() => configSchema.parse({ socketPath: '/tmp/a', sendMode: 'force' }));
-});
-for (const state of ['idle', 'done']) {
-  test(`normal mode ${state} follows documented guarded/standard send parameters`, async t => {
-    const f = await fixture(t, (m, reply) => reply(m.method === 'terminal.list' ? { terminals: [{ address: 't1', created_ms: 123, state: 'live', status: { state } }] } : { turn: 9, status: state, started: true }));
-    const client = await clientFor(t, f.core, { sendMode: 'normal', coreId: 'test-core', sendAllowlist: [{ address: 't1', created_ms: 123 }] });
-    const result = unpack(await client.callTool({ name: 'send_prompt', arguments: { terminal: 't1', prompt: 'follow up' } }));
-    assert.equal(result.preflight_status, state);
-    assert.equal(result.atomic_status_guard, state === 'idle' ? 'idle' : null);
-    assert.equal(result.send_mode, 'normal');
-    const params = f.calls.at(-1).params;
-    assert.equal(params.force, false); assert.equal(params.wait, false);
-    assert.equal(Object.hasOwn(params, 'if'), state === 'idle');
-    if (state === 'idle') assert.equal(params.if, 'idle');
-    assert.equal(f.calls.filter(c => c.method === 'terminal.send').length, 1);
-  });
-}
-for (const state of ['working', 'blocked', 'error', null, 'unrecognized']) {
-  test(`normal mode rejects ${state} preflight without a send`, async t => {
-    const f = await fixture(t, (_m, reply) => reply({ terminals: [{ address: 't1', created_ms: 123, state: 'live', status: state === null ? null : { state } }] }));
-    const client = await clientFor(t, f.core, { sendMode: 'normal', coreId: 'test-core', sendAllowlist: [{ address: 't1', created_ms: 123 }] });
-    const result = await client.callTool({ name: 'send_prompt', arguments: { terminal: 't1', prompt: 'follow up' } });
-    assert.equal(result.isError, true);
-    assert.ok(!f.calls.some(c => c.method === 'terminal.send'));
-  });
-}
-test('normal mode retains both core and terminal lifetime identity checks', async t => {
-  const f = await fixture(t, (_m, reply) => reply({ terminals: [{ address: 't1', created_ms: 999, state: 'live', status: { state: 'done' } }] }));
-  for (const coreId of ['test-core', 'wrong-core']) {
-    const client = await clientFor(t, f.core, { sendMode: 'normal', coreId, sendAllowlist: [{ address: 't1', created_ms: 123 }] });
-    assert.equal((await client.callTool({ name: 'send_prompt', arguments: { terminal: 't1', prompt: 'follow up' } })).isError, true);
-  }
-  assert.ok(!f.calls.some(c => c.method === 'terminal.send'));
-});
-test('normal done preflight does not pretend to atomically prevent a working-state race', async t => {
-  const f = await fixture(t, (m, reply) => reply(m.method === 'terminal.list' ? { terminals: [{ address: 't1', created_ms: 123, state: 'live', status: { state: 'done' } }] } : { turn: 10, status: 'working', started: true }));
-  const client = await clientFor(t, f.core, { sendMode: 'normal', coreId: 'test-core', sendAllowlist: [{ address: 't1', created_ms: 123 }] });
-  const result = unpack(await client.callTool({ name: 'send_prompt', arguments: { terminal: 't1', prompt: 'follow up' } }));
-  assert.equal(result.preflight_status, 'done'); assert.equal(result.status, 'working');
-  assert.equal(result.atomic_status_guard, null); assert.equal(result.task_completed, false);
-  assert.equal(f.calls.filter(c => c.method === 'terminal.send').length, 1);
-});
 for (const [code, kind, delivery] of [[-32000, 'status_mismatch', 'not_sent'], [-32001, 'status_mismatch', 'unknown'], [-32000, 'blocked', 'unknown']]) {
   test(`only exact validated status rejection is known non-delivery: ${code}/${kind}`, async t => {
     const f = await fixture(t, (m, _reply, socket) => socket.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, error: { code, message: 'rejected', data: { kind } } }) + '\n'));
@@ -351,24 +300,6 @@ for (const [code, kind, delivery] of [[-32000, 'status_mismatch', 'not_sent'], [
     assert.equal(f.calls.filter(c => c.method === 'terminal.send').length, 1);
   });
 }
-
-test('default idle-only still rejects a done terminal through the atomic core predicate', async t => {
-  const f = await fixture(t, (m, reply, socket) => {
-    if (m.method === 'terminal.list') return reply({ terminals: [{ address: 't1', created_ms: 123, state: 'live', status: { state: 'done' } }] });
-    assert.equal(m.params.if, 'idle');
-    socket.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'not idle', data: { kind: 'status_mismatch' } } }) + '\n');
-  });
-  const client = await clientFor(t, f.core, { coreId: 'test-core', sendAllowlist: [{ address: 't1', created_ms: 123 }] });
-  const result = await client.callTool({ name: 'send_prompt', arguments: { terminal: 't1', prompt: 'follow up' } });
-  assert.equal(result.isError, true); assert.match(result.content[0].text, /NOT SENT/);
-  assert.equal(f.calls.filter(c => c.method === 'terminal.send').length, 1);
-});
-test('normal mode cannot grant write access without a lifetime allowlist', async t => {
-  const core = { call() { assert.fail('No core calls expected for an unapproved send'); } };
-  const client = await clientFor(t, core, { sendMode: 'normal', coreId: 'test-core', sendAllowlist: [] });
-  assert.equal((await client.callTool({ name: 'send_prompt', arguments: { terminal: 't1', prompt: 'follow up' } })).isError, true);
-});
-
 
 test('HTTP Host guard admits only the configured loopback port before bearer validation', () => {
   const app = makeHttpApp({}, { publicOrigin: 'https://herdr.example.com', port: 43210 }, 'test-only-not-a-real-secret-'.repeat(3));
@@ -419,22 +350,6 @@ test('hc 0.1.17 lists and reads through MCP without attaching or scrolling', asy
   for (const call of f.calls.filter(c => c.method === 'hello')) assert.deepEqual(call.params, { generation: 1, framed: false });
   assert.ok(f.calls.every(c => ['hello', 'terminal.list', 'terminal.read'].includes(c.method)));
 });
-
-for (const state of ['idle', 'done', 'working', 'blocked', 'error']) {
-  test(`hc 0.1.17 normal send preserves ${state} policy`, async t => {
-    const f = await fixture(t, (m, reply) => reply(m.method === 'terminal.list'
-      ? { terminals: [{ ...hc017.terminal, status: { state } }], hidden_finished: 0, machines: [] } : hc017.send), hc017.hello);
-    const client = await clientFor(t, f.core, { coreId: 'test-core', sendAllowlist: [{ address: 't1', created_ms: 123 }], sendMode: 'normal' });
-    const result = await client.callTool({ name: 'send_prompt', arguments: { terminal: 't1', prompt: 'synthetic test' } });
-    const sends = f.calls.filter(c => c.method === 'terminal.send');
-    if (['idle', 'done'].includes(state)) {
-      assert.equal(result.isError, undefined); assert.equal(sends.length, 1);
-      assert.equal(sends[0].params.force, false); assert.equal(sends[0].params.wait, false);
-      assert.equal(sends[0].params.if, state === 'idle' ? 'idle' : undefined);
-      assert.equal(unpack(result).task_completed, false);
-    } else { assert.equal(result.isError, true); assert.equal(sends.length, 0); }
-  });
-}
 
 for (const [code, kind, delivery] of [
   [-32000, 'status_mismatch', 'not_sent'], [-32001, 'status_mismatch', 'unknown'],

@@ -165,11 +165,11 @@ test('unknown event method returns MethodNotFound', async t => {
   );
 });
 
-test('original tools and Escape listed with events enabled or disabled', async t => {
+test('Core tools are listed with events enabled or disabled', async t => {
   for (const eventsEnabled of [false, true]) {
     const { client } = await setup(t, eventsEnabled);
     const tools = (await client.listTools()).tools.map(t => t.name).sort();
-    assert.deepEqual(tools, ['control_terminal_lifecycle', 'create_session', 'keys', 'list_hosts', 'list_sessions', 'read_output', 'send_prompt']);
+    assert.deepEqual(tools, ['control_terminal_lifecycle', 'core_call', 'create_session', 'keys', 'list_hosts', 'list_sessions', 'native_exec', 'read_output', 'send_prompt']);
   }
 });
 
